@@ -72,14 +72,21 @@ This package includes:
 
 async function buildRuntime() {
   console.log('\nBuilding ESM bundle...');
+  // The default verifier imports ./utils/ed25519.js on first use. Built as its own
+  // file and left external to index.js, it stays a module bundlers can load lazily.
   await esbuild({
-    entryPoints: ['src/index.ts'],
+    entryPoints: { index: 'src/index.ts', 'utils/ed25519': 'src/utils/ed25519.ts' },
     bundle: true,
     format: 'esm',
     platform: 'node',
-    outfile: 'dist/esm/index.js',
+    outdir: 'dist/esm',
+    external: ['./utils/ed25519.js'],
     sourcemap: true,
   });
+  if (!readFileSync('dist/esm/index.js', 'utf8').includes('import("./utils/ed25519.js")')) {
+    console.error('dist/esm/index.js must load ./utils/ed25519.js with import()');
+    process.exit(1);
+  }
 
   console.log('\nBuilding CJS bundle...');
   await esbuild({
