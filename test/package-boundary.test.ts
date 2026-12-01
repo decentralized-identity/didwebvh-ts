@@ -63,4 +63,35 @@ describe('runtime and CLI package boundary', () => {
     expect(output).toContain('DID_VERIFICATION_METHODS');
     expect(output).toContain('process.argv');
   });
+
+  test('a bundler keeps the default verifier curve code out of the first load', async () => {
+    const result = await build({
+      stdin: {
+        contents: "import { resolveDIDFromLog } from './src/index.ts'; console.log(resolveDIDFromLog);",
+        resolveDir: repositoryRoot,
+      },
+      bundle: true,
+      splitting: true,
+      format: 'esm',
+      platform: 'browser',
+      outdir: 'out',
+      write: false,
+      metafile: true,
+    });
+    const { outputs } = result.metafile;
+    const firstLoad = new Set<string>();
+    const visit = (file: string) => {
+      if (firstLoad.has(file)) return;
+      firstLoad.add(file);
+      for (const imported of outputs[file].imports) {
+        if (imported.kind === 'import-statement') visit(imported.path);
+      }
+    };
+    visit(Object.keys(outputs).find((file) => outputs[file].entryPoint)!);
+    const carriesCurves = (file: string) =>
+      Object.keys(outputs[file].inputs).some((input) => input.includes('@noble/curves'));
+
+    expect([...firstLoad].some(carriesCurves)).toBe(false);
+    expect(Object.keys(outputs).some((file) => !firstLoad.has(file) && carriesCurves(file))).toBe(true);
+  });
 });

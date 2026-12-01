@@ -1,5 +1,6 @@
 import type { DIDDocument, DIDDocumentMetadata, DIDResolutionMetadata, DIDResolutionResult } from 'did-resolver';
 import type { DIDResolutionMeta, DidResolutionError, ProblemDetails, WitnessEntry } from './interfaces.js';
+import { VerifierLoadError } from './verifier.js';
 
 /** A structured, non-throwing validation failure for resolution options. */
 interface ResolutionOptionsError {
@@ -57,6 +58,9 @@ export function validateSingleVersionSelector(options: {
 }
 
 export function mapErrorToCode(error: unknown): DidResolutionError {
+  if (error instanceof VerifierLoadError) {
+    return 'internalError';
+  }
   const message = error instanceof Error ? error.message : String(error);
   // Only a genuine failure to fetch the DID log (or a DID-URL resource) is
   // `notFound`. Match the library's own absence messages rather than scanning

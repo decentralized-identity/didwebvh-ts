@@ -74,12 +74,15 @@ This package includes:
 
 async function buildRuntime() {
   console.log('\nBuilding ESM bundle...');
+  // Splitting puts the default verifier's curve code in its own chunk, loaded on
+  // first use, and shares @noble/hashes between that chunk and index.js.
   await esbuild({
     entryPoints: ['src/index.ts'],
     bundle: true,
+    splitting: true,
     format: 'esm',
     platform: 'node',
-    outfile: 'dist/esm/index.js',
+    outdir: 'dist/esm',
     sourcemap: true,
   });
 

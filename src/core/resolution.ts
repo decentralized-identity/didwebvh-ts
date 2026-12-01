@@ -31,6 +31,7 @@ import {
   replaceValueInObject,
   requireDidDocumentId,
 } from '../utils.js';
+import { VerifierLoadError } from '../verifier.js';
 import { countVerifiedWitnessApprovals, validateWitnessParameter } from '../witness.js';
 import {
   getRequiredWitnessForEntry,
@@ -179,6 +180,7 @@ export const resolveLogWithWitnessResults = async (
     });
     logTraversalSucceeded = true;
   } catch (e) {
+    if (e instanceof VerifierLoadError) throw e;
     // Stage 3: preserve a captured historical result when possible.
     const resolvedSnapshot = resolverContext.resolvedSnapshot;
     if (!resolvedSnapshot) {
