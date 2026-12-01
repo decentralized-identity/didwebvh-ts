@@ -74,21 +74,17 @@ This package includes:
 
 async function buildRuntime() {
   console.log('\nBuilding ESM bundle...');
-  // The default verifier imports ./utils/ed25519.js on first use. Built as its own
-  // file and left external to index.js, it stays a module bundlers can load lazily.
+  // Splitting puts the default verifier's curve code in its own chunk, loaded on
+  // first use, and shares @noble/hashes between that chunk and index.js.
   await esbuild({
-    entryPoints: { index: 'src/index.ts', 'utils/ed25519': 'src/utils/ed25519.ts' },
+    entryPoints: ['src/index.ts'],
     bundle: true,
+    splitting: true,
     format: 'esm',
     platform: 'node',
     outdir: 'dist/esm',
-    external: ['./utils/ed25519.js'],
     sourcemap: true,
   });
-  if (!readFileSync('dist/esm/index.js', 'utf8').includes('import("./utils/ed25519.js")')) {
-    console.error('dist/esm/index.js must load ./utils/ed25519.js with import()');
-    process.exit(1);
-  }
 
   console.log('\nBuilding CJS bundle...');
   await esbuild({
