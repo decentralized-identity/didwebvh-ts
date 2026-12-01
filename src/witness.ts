@@ -11,6 +11,7 @@ import { canonicalizeStrict } from './utils/canonicalize.js';
 import { createHash } from './utils/crypto.js';
 import { multibaseDecode } from './utils/multiformats.js';
 import { parseDidKeyDid, parseDidKeyVerificationMethod } from './utils/verification-methods.js';
+import { VerifierLoadError } from './verifier.js';
 
 export function hasActiveWitnessRequirement(
   witness?: WitnessParameterResolution | null
@@ -182,6 +183,7 @@ export async function countVerifiedWitnessApprovals(
         approvals++;
         processedWitnesses.add(witness.id);
       } catch (error) {
+        if (error instanceof VerifierLoadError) throw error;
         const message = error instanceof Error ? error.message : String(error);
         rejectedProofs.push({
           proofVersionId: proofSet.versionId,
