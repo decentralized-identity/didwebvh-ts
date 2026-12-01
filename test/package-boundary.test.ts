@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { globSync } from 'glob';
 import { describe, expect, test } from 'vitest';
+import pkg from '../package.json';
 
 const repositoryRoot = fileURLToPath(new URL('..', import.meta.url));
 
@@ -42,6 +43,11 @@ describe('runtime and CLI package boundary', () => {
     expect(output).not.toContain('process.argv');
     expect(output).not.toContain('node:fs');
     expect(output).not.toContain('node:path');
+  });
+
+  test('browser bundlers resolve the tree-shakable ESM build', () => {
+    expect(pkg.exports['.'].browser).toBe(pkg.exports['.'].import);
+    expect(pkg.sideEffects).toBe(false);
   });
 
   test('CLI bundle remains an independent entry point', async () => {

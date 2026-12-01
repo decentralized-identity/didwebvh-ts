@@ -14,6 +14,8 @@ function createDistPackageJson() {
     name: pkg.name,
     version: pkg.version,
     type: 'module',
+    // Some bundlers read sideEffects from the package.json nearest each file, which is this one.
+    sideEffects: pkg.sideEffects,
     'react-native': './cjs/index.cjs',
     main: './cjs/index.cjs',
     module: './esm/index.js',
@@ -27,7 +29,7 @@ function createDistPackageJson() {
       '.': {
         types: './types/index.d.ts',
         'react-native': './cjs/index.cjs',
-        browser: './browser/index.js',
+        browser: './esm/index.js',
         import: './esm/index.js',
         require: './cjs/index.cjs',
       },
@@ -91,6 +93,8 @@ async function buildRuntime() {
     sourcemap: true,
   });
 
+  // A standalone minified file for the top-level `browser` field (script tags, CDNs).
+  // The `browser` export condition points bundlers at the ESM build, which they can tree-shake.
   console.log('\nBuilding Browser bundle...');
   await esbuild({
     entryPoints: ['src/index.ts'],
