@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.2.1
+
+### Patch Changes
+
+- 480e8d1: Export `fetchLogFromIdentifier`, use the ESM build for browser bundlers, and load the default verifier's curve code on first use.
+
 ## 2.8.0
 
 [2.8.0](https://github.com/decentralized-identity/didwebvh-ts/compare/v2.7.4...v2.8.0) (2026-06-25)
