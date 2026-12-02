@@ -1,4 +1,8 @@
-# [2.8.0](https://github.com/decentralized-identity/didwebvh-ts/compare/v2.7.4...v2.8.0) (2026-06-25)
+# Changelog
+
+## 2.8.0
+
+[2.8.0](https://github.com/decentralized-identity/didwebvh-ts/compare/v2.7.4...v2.8.0) (2026-06-25)
 
 ### Features
 

@@ -3,7 +3,7 @@
   "module": "dist/esm/index.js",
   "type": "module",
   "sideEffects": false,
-  "version": "3.0.0",
+  "version": "3.2.0",
   "packageManager": "pnpm@12.14.0+sha512.c18ba6d87993d3d164cb5e8948f32b2c06ee854487e06cd8d86781342fb3e5bb4634367034711e86802baa9c37bea906ce1929ad08d70884c97d801df13389a6",
   "license": "Apache-2.0",
   "repository": {
@@ -37,6 +37,7 @@
     "build": "tsx scripts/build.ts",
     "build:clean": "rm -rf dist",
     "check": "tsc --noEmit",
+    "release": "pnpm changeset publish",
     "prepublishOnly": "npm run build",
     "example:signer": "tsx examples/signer.ts",
     "example:resolver": "tsx examples/elysia-resolver.ts",
@@ -44,6 +45,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.4",
+    "@changesets/cli": "^3.1.0",
     "@types/node": "^24.19.2",
     "@vitest/coverage-v8": "^5.0.5",
     "esbuild": "^0.28.2",

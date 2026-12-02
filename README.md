@@ -247,38 +247,25 @@ thresholds are satisfied and exits with status `1` when they are not.
 
 ## Releasing
 
-Publishing is **fully automated** and happens **only** when a maintainer publishes a GitHub Release.
+Releases use [Changesets](https://github.com/changesets/changesets). For a user-facing change, run `pnpm changeset`, select `didwebvh-ts` and the appropriate patch, minor, or major bump, and commit the generated file with the change. The summary becomes part of the changelog.
 
-- **Who can publish**: GitHub users with **write**, **maintain**, or **admin** permission on this repo.
-- **Required tag format**: `vMAJOR.MINOR.PATCH` (for example `v2.7.5`).
-- **Required semver bump**: the tag must be a **single** major/minor/patch increment over the latest existing `v*` tag.
+Changesets' automatic formatting is disabled because its Biome integration currently invokes an unavailable executable.
 
-### How to cut a release
+After changesets reach `main`, the release workflow creates or updates a release pull request containing the version bump and changelog. A maintainer reviews and merges that pull request when ready to release. The workflow then runs lint, type checks, tests, and a build before publishing to npm and creating a Git tag and GitHub Release. Do not manually create a GitHub Release to trigger publishing.
 
-1. In GitHub, go to **Releases** → **Draft a new release**
-2. Set **Tag** to the next version, e.g. `v2.7.5`
-3. Choose the target branch/commit (typically `main`)
-4. Click **Publish release**
-
-That will trigger the publish workflow, which will:
-
-- validate the tag + your repo permission
-- set `package.json` version from the tag (without the leading `v`)
-- run `pnpm test` and `pnpm build`
-- publish to npm
+GitHub Actions must be allowed to create pull requests in the repository's Actions settings. Pull requests created with the default `GITHUB_TOKEN` do not automatically trigger other workflows. If required checks are missing, run the CI workflow manually on the `changeset-release/main` branch before merging.
 
 ### npm authentication
 
 Publishing uses [npm OIDC trusted publishing](https://docs.npmjs.com/trusted-publishers) — the workflow exchanges its GitHub Actions OIDC token for a short-lived npm publish token at publish time. No static `NPM_TOKEN` is required.
 
-For this to work, the `didwebvh-ts` package on npmjs.com must have a Trusted Publisher configured pointing at this repository and the `.github/workflows/publish.yml` workflow.
+For this to work, the `didwebvh-ts` package on npmjs.com must have a Trusted Publisher configured for this repository and the `publish.yml` workflow, with direct publishing allowed.
 
 ### Troubleshooting
 
-- **Tag rejected**: make sure it matches `vX.Y.Z` and is exactly one major/minor/patch bump over the latest `v*` tag.
-- **Permission rejected**: ensure the releasing user has write/maintain/admin permission on the GitHub repo.
+- **Release pull request not created**: check that GitHub Actions can create pull requests and that a non-empty changeset has been merged into `main`.
 - **`EOTP` / OTP required at publish**: the npm token path is being used instead of OIDC. Make sure no `NODE_AUTH_TOKEN` is set on the publish step and that the workflow has `id-token: write` permission.
-- **OIDC exchange failed**: confirm the Trusted Publisher config on npmjs.com matches this repo's owner, name, and workflow file path (`.github/workflows/publish.yml`).
+- **OIDC exchange failed**: confirm the Trusted Publisher config on npmjs.com matches this repo's owner, name, and workflow filename (`publish.yml`) and allows direct publishing.
 
 ## Creating a DID Resolver
 
