@@ -1,19 +1,21 @@
-name: NPM Package Publish
+name: Release
 
 on:
-  release:
-    types: [published]
+  push:
+    branches:
+      - main
 
 concurrency:
-  group: publish-${{ github.event.release.tag_name }}
+  group: release
   cancel-in-progress: false
 
 jobs:
-  publish:
+  release:
     runs-on: ubuntu-latest
     permissions:
-      id-token: write # for npm provenance
-      contents: read
+      contents: write
+      pull-requests: write
+      id-token: write
     steps:
       - name: Checkout code
         uses: actions/checkout@v7
@@ -21,9 +23,7 @@ jobs:
           fetch-depth: 0
 
       - name: Setup pnpm
-        uses: pnpm/setup@v2
-        with:
-          install: false
+        uses: pnpm/action-setup@v6
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
@@ -35,22 +35,11 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Validate release tag + permissions
-        env:
-          TAG_NAME: ${{ github.event.release.tag_name }}
-          REPO: ${{ github.repository }}
-          ACTOR: ${{ github.actor }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: pnpm exec tsx scripts/validate-release.ts
+      - name: Lint
+        run: pnpm biome ci .
 
-      - name: Prepare version
-        env:
-          TAG_NAME: ${{ github.event.release.tag_name }}
-        run: |
-          set -euo pipefail
-          VERSION="${TAG_NAME#v}"
-          echo "Publishing version ${VERSION}"
-          npm version --no-git-tag-version --allow-same-version "${VERSION}"
+      - name: Type check
+        run: pnpm check
 
       - name: Test
         run: pnpm test
@@ -58,5 +47,9 @@ jobs:
       - name: Build
         run: pnpm build
 
-      - name: Publish to npm
-        run: npx -y npm@latest publish --provenance
+      - name: Create release pull request or publish
+        uses: changesets/action@v2
+        with:
+          publish-script: pnpm release
+          pr-title: Release
+          commit-message: release
