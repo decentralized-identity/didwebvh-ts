@@ -83,10 +83,109 @@ export function countWitnessApprovals(proofs: DataIntegrityProof[], witnesses: W
   return processed.size;
 }
 
+function prepareWitnessProof(proof: DataIntegrityProof) {
+  let code: WitnessProofRejection['code'] = 'invalid-signature';
+  try {
+    if (proof.type !== 'DataIntegrityProof') {
+      code = 'invalid-proof-type';
+      throw new Error('Invalid witness proof type');
+    }
+
+    if (proof.proofPurpose !== 'assertionMethod') {
+      code = 'invalid-proof-purpose';
+      throw new Error('Invalid witness proof purpose');
+    }
+
+    if (proof.cryptosuite !== 'eddsa-jcs-2022') {
+      code = 'invalid-cryptosuite';
+      throw new Error('Invalid witness proof cryptosuite');
+    }
+
+    let parsedVerificationMethod: ReturnType<typeof parseDidKeyVerificationMethod>;
+    try {
+      parsedVerificationMethod = parseDidKeyVerificationMethod(proof.verificationMethod);
+    } catch {
+      code = 'invalid-verification-method';
+      throw new Error(`Invalid verification method ${proof.verificationMethod}`);
+    }
+
+    return {
+      valid: true as const,
+      did: parsedVerificationMethod.did,
+      publicKeyMultibase: parsedVerificationMethod.keyMultibase,
+    };
+  } catch (error) {
+    if (error instanceof VerifierLoadError) throw error;
+    return {
+      valid: false as const,
+      code,
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+async function verifyPreparedWitnessProof(
+  proofSet: WitnessProofFileEntry,
+  proof: DataIntegrityProof,
+  publicKeyMultibase: string | undefined,
+  verifier: Verifier
+) {
+  let code: WitnessProofRejection['code'] = 'invalid-signature';
+  try {
+    if (!publicKeyMultibase) {
+      code = 'invalid-verification-method';
+      throw new Error(`Verification Method ${proof.verificationMethod} not found`);
+    }
+
+    let publicKey: Uint8Array;
+    try {
+      publicKey = multibaseDecode(publicKeyMultibase).bytes;
+    } catch {
+      code = 'invalid-public-key';
+      throw new Error(`Invalid public key in verification method ${proof.verificationMethod}`);
+    }
+    if (publicKey.length !== 34) {
+      code = 'invalid-public-key';
+      throw new Error(`Invalid public key length ${publicKey.length} (should be 34 bytes)`);
+    }
+
+    const { proofValue, ...proofWithoutValue } = proof;
+    let signature: Uint8Array;
+    try {
+      signature = multibaseDecode(proofValue).bytes;
+    } catch {
+      code = 'invalid-signature';
+      throw new Error('Invalid witness proof signature encoding');
+    }
+
+    // Verify against the proof entry's own versionId; later proofs approve earlier entries cumulatively.
+    const canonicalizedData = canonicalizeStrict({ versionId: proofSet.versionId });
+    const canonicalizedProof = canonicalizeStrict(proofWithoutValue);
+    const dataHash = await createHash(canonicalizedData);
+    const proofHash = await createHash(canonicalizedProof);
+    const input = concatBuffers(proofHash, dataHash);
+
+    const verified = await verifier.verify(signature, input, publicKey.slice(2));
+    if (!verified) {
+      code = 'invalid-signature';
+      throw new Error('Invalid witness proof signature');
+    }
+    return { verified: true as const };
+  } catch (error) {
+    if (error instanceof VerifierLoadError) throw error;
+    return {
+      verified: false as const,
+      code,
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
 export async function countVerifiedWitnessApprovals(
   witnessProofs: WitnessProofFileEntry[],
   currentWitness: WitnessParameterResolution,
-  verifier?: Verifier
+  verifier?: Verifier,
+  verifiedWitnesses?: Set<string>
 ): Promise<{ approvals: number; rejectedProofs: WitnessProofRejection[] }> {
   if (!verifier) {
     throw new Error('Verifier implementation is required');
@@ -94,7 +193,7 @@ export async function countVerifiedWitnessApprovals(
 
   let approvals = 0;
   const rejectedProofs: WitnessProofRejection[] = [];
-  const processedWitnesses = new Set<string>();
+  const processedWitnesses = verifiedWitnesses ?? new Set<string>();
   const witnessesByDid = new Map(
     (currentWitness.witnesses ?? []).map((witness) => {
       const parsedDid = parseDidKeyDid(witness.id);
@@ -106,78 +205,31 @@ export async function countVerifiedWitnessApprovals(
     for (const [proofIndex, proof] of proofSet.proof.entries()) {
       let code: WitnessProofRejection['code'] = 'invalid-signature';
       try {
-        if (proof.type !== 'DataIntegrityProof') {
-          code = 'invalid-proof-type';
-          throw new Error('Invalid witness proof type');
+        const preparation = prepareWitnessProof(proof);
+        if (!preparation.valid) {
+          code = preparation.code;
+          throw new Error(preparation.message);
         }
 
-        if (proof.proofPurpose !== 'assertionMethod') {
-          code = 'invalid-proof-purpose';
-          throw new Error('Invalid witness proof purpose');
-        }
-
-        if (proof.cryptosuite !== 'eddsa-jcs-2022') {
-          code = 'invalid-cryptosuite';
-          throw new Error('Invalid witness proof cryptosuite');
-        }
-
-        let parsedVerificationMethod: ReturnType<typeof parseDidKeyVerificationMethod>;
-        try {
-          parsedVerificationMethod = parseDidKeyVerificationMethod(proof.verificationMethod);
-        } catch {
-          code = 'invalid-verification-method';
-          throw new Error(`Invalid verification method ${proof.verificationMethod}`);
-        }
-        const witness = witnessesByDid.get(parsedVerificationMethod.did);
+        const witness = witnessesByDid.get(preparation.did);
         if (!witness) {
           code = 'unknown-witness';
-          throw new Error(`Witness is not in the active witness list: ${parsedVerificationMethod.did}`);
+          throw new Error(`Witness is not in the active witness list: ${preparation.did}`);
         }
         if (processedWitnesses.has(witness.id)) {
           code = 'duplicate-witness';
           throw new Error(`Witness has already provided an approval: ${witness.id}`);
         }
 
-        const publicKeyMultibase = parsedVerificationMethod.keyMultibase;
-        if (!publicKeyMultibase) {
-          code = 'invalid-verification-method';
-          throw new Error(`Verification Method ${proof.verificationMethod} not found`);
-        }
-
-        let publicKey: Uint8Array;
-        try {
-          publicKey = multibaseDecode(publicKeyMultibase).bytes;
-        } catch {
-          code = 'invalid-public-key';
-          throw new Error(`Invalid public key in verification method ${proof.verificationMethod}`);
-        }
-        if (publicKey.length !== 34) {
-          code = 'invalid-public-key';
-          throw new Error(`Invalid public key length ${publicKey.length} (should be 34 bytes)`);
-        }
-
-        const { proofValue, ...proofWithoutValue } = proof;
-
-        // Verify against the proof entry's own versionId (what the witness signed); a
-        // later proof cumulatively approves earlier entries.
-        const canonicalizedData = canonicalizeStrict({ versionId: proofSet.versionId });
-        const canonicalizedProof = canonicalizeStrict(proofWithoutValue);
-        const dataHash = await createHash(canonicalizedData);
-        const proofHash = await createHash(canonicalizedProof);
-        const input = concatBuffers(proofHash, dataHash);
-        let signature: Uint8Array;
-        try {
-          signature = multibaseDecode(proofValue).bytes;
-        } catch {
-          code = 'invalid-signature';
-          throw new Error('Invalid witness proof signature encoding');
-        }
-
-        const verified = await verifier.verify(signature, input, publicKey.slice(2));
-
-        if (!verified) {
-          code = 'invalid-signature';
-          throw new Error('Invalid witness proof signature');
+        const verificationResult = await verifyPreparedWitnessProof(
+          proofSet,
+          proof,
+          preparation.publicKeyMultibase,
+          verifier
+        );
+        if (!verificationResult.verified) {
+          code = verificationResult.code;
+          throw new Error(verificationResult.message);
         }
 
         approvals++;

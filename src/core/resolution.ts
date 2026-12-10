@@ -709,44 +709,57 @@ const evaluateRequiredWitnessChecks = async ({
     resolvedWitnessProofs = await fetchWitnessProofs(did, fetchFn);
   }
 
-  const publishedVersionNumbers = new Map(logEntries.map((entry, index) => [entry.versionId, index + 1]));
+  const publishedVersions = new Set(logEntries.map((entry) => entry.versionId));
   const signedChecksByVersion = new Map(signedVersionChecks.map((check) => [check.targetVersionId, check]));
-  const proofCountsByVersion = new Map<string, number>();
+  const requiredChecksByVersion = new Map(requiredWitnessChecks.map((check) => [check.targetVersionId, check]));
+  const proofsByVersion = new Map<string, { entries: WitnessProofFileEntry[]; count: number }>();
 
   for (const proofSet of resolvedWitnessProofs) {
-    if (!publishedVersionNumbers.has(proofSet.versionId)) continue;
+    if (!publishedVersions.has(proofSet.versionId)) continue;
     if (!Array.isArray(proofSet.proof)) {
       throw new Error(`Invalid witness proof array for version ${proofSet.versionId}`);
     }
 
-    const count = (proofCountsByVersion.get(proofSet.versionId) ?? 0) + proofSet.proof.length;
+    const group = proofsByVersion.get(proofSet.versionId) ?? { entries: [], count: 0 };
+    group.count += proofSet.proof.length;
     const maximum = signedChecksByVersion.get(proofSet.versionId)?.witness.witnesses?.length ?? 0;
-    if (count > maximum) {
+    if (group.count > maximum) {
       throw new Error(`Witness proof limit exceeded for version ${proofSet.versionId}: maximum ${maximum}`);
     }
-    proofCountsByVersion.set(proofSet.versionId, count);
+    group.entries.push(proofSet);
+    proofsByVersion.set(proofSet.versionId, group);
   }
 
+  if (!verifier) {
+    throw new Error('Verifier implementation is required');
+  }
+
+  const verifiedWitnesses = new Set<string>();
   const computedChecks: WitnessCheckResult[] = [];
 
-  for (const check of requiredWitnessChecks) {
-    const candidateProofs = resolvedWitnessProofs.filter((witnessProof) => {
-      const proofVersionNumber = publishedVersionNumbers.get(witnessProof.versionId);
-      return proofVersionNumber !== undefined && proofVersionNumber >= check.targetVersionNumber;
-    });
+  for (let index = logEntries.length - 1; index >= 0; index--) {
+    const versionId = logEntries[index].versionId;
+    const signedCheck = signedChecksByVersion.get(versionId);
+    const proofSets = proofsByVersion.get(versionId)?.entries;
+    const rejectedProofs =
+      signedCheck && proofSets
+        ? (await countVerifiedWitnessApprovals(proofSets, signedCheck.witness, verifier, verifiedWitnesses))
+            .rejectedProofs
+        : [];
+    const check = requiredChecksByVersion.get(versionId);
+    if (!check) continue;
 
-    const { approvals, rejectedProofs } = await countVerifiedWitnessApprovals(candidateProofs, check.witness, verifier);
-    const satisfied = approvals >= (check.witness.threshold ?? 0);
+    const approvals = (check.witness.witnesses ?? []).filter((witness) => verifiedWitnesses.has(witness.id)).length;
     computedChecks.push({
       ...check,
       approvals,
-      satisfied,
+      satisfied: approvals >= (check.witness.threshold ?? 0),
       rejectedProofs: rejectedProofs.map((rejectedProof) => ({
         ...rejectedProof,
-        requirementVersionId: check.targetVersionId,
+        requirementVersionId: versionId,
       })),
     });
   }
 
-  return computedChecks;
+  return computedChecks.reverse();
 };

@@ -16,6 +16,7 @@ import type {
   WitnessProofFileEntry,
 } from '../src/interfaces.js';
 import { createDID, deactivateDID, resolveDIDFromLog, updateDID } from '../src/method.js';
+import * as canonicalization from '../src/utils/canonicalize.js';
 import { deriveHash } from '../src/utils/crypto.js';
 import { MultibaseEncoding, multibaseEncode } from '../src/utils/multiformats.js';
 import { parseDidKeyDid, parseDidKeyVerificationMethod } from '../src/utils/verification-methods.js';
@@ -450,6 +451,79 @@ describe('Witness Implementation Tests', async () => {
       { id: `did:key:${witness2.publicKeyMultibase}` },
     ]);
     await expectResolverRequirementsToMatch(updatedDID.log, [...witnessProofs, ...newWitnessProofs]);
+  });
+
+  test('walks backward across witness rotation using the governing list for each signed version', async () => {
+    const witness4 = await generateTestVerificationMethod();
+    const witness5 = await generateTestVerificationMethod();
+    const witnessEntry = (witness: TestVerificationMethod) => ({ id: `did:key:${witness.publicKeyMultibase}` });
+    const proofFor = (witness: TestVerificationMethod, versionId: string) =>
+      createWitnessProof(createWitnessSigner(witness), versionId, witnessVerificationMethod(witness));
+
+    const created = await createDID({
+      address: 'example.com',
+      signer: createTestSigner(authKey),
+      updateKeys: [authKey.publicKeyMultibase!],
+      didDocument: createTestDIDDocument(authKey),
+      witness: { threshold: 2, witnesses: [witnessEntry(witness1), witnessEntry(witness2), witnessEntry(witness3)] },
+      verifier: testImplementation,
+    });
+    const v1 = created.log[0].versionId;
+    const rotation = await updateDID({
+      log: created.log,
+      signer: createTestSigner(authKey),
+      verifier: testImplementation,
+      witness: {
+        threshold: 2,
+        witnesses: [witnessEntry(witness2), witnessEntry(witness3), witnessEntry(witness4), witnessEntry(witness5)],
+      },
+      witnessProofs: [{ versionId: v1, proof: [await proofFor(witness1, v1), await proofFor(witness3, v1)] }],
+    });
+    const v2 = rotation.log[1].versionId;
+    const removedWitnessProof = await proofFor(witness1, v2);
+    const updated = await updateDID({
+      log: rotation.log,
+      signer: createTestSigner(authKey),
+      verifier: testImplementation,
+      witnessProofs: [{ versionId: v2, proof: [removedWitnessProof, await proofFor(witness3, v2)] }],
+    });
+    const v3 = updated.log[2].versionId;
+    const v3Proofs = [await proofFor(witness3, v3), await proofFor(witness4, v3)];
+
+    const result = await verifyWitnessProofs({
+      log: updated.log,
+      verifier: testImplementation,
+      witnessProofs: [
+        { versionId: v2, proof: [removedWitnessProof] },
+        { versionId: v3, proof: v3Proofs },
+      ],
+    });
+    expect(result.verified).toBe(true);
+    expect(result.requirements.map(({ approvals }) => approvals)).toEqual([2, 2, 2]);
+
+    const ineligibleProof = await proofFor(witness1, v3);
+    const ineligible = await verifyWitnessProofs({
+      log: updated.log,
+      verifier: testImplementation,
+      witnessProofs: [{ versionId: v3, proof: [ineligibleProof, ...v3Proofs] }],
+    });
+    expect(ineligible.verified).toBe(false);
+    expect(ineligible.requirements.map(({ approvals }) => approvals)).toEqual([1, 1, 2]);
+    expect(ineligible.rejectedProofs).toEqual([
+      expect.objectContaining({ proofVersionId: v3, proofIndex: 0, code: 'unknown-witness' }),
+    ]);
+
+    await expect(
+      verifyWitnessProofs({
+        log: updated.log,
+        verifier: testImplementation,
+        witnessProofs: [
+          { versionId: v2, proof: [removedWitnessProof, await proofFor(witness2, v2)] },
+          { versionId: v2, proof: [await proofFor(witness3, v2), removedWitnessProof] },
+          { versionId: v3, proof: v3Proofs },
+        ],
+      })
+    ).rejects.toThrow(`Witness proof limit exceeded for version ${v2}: maximum 3`);
   });
 
   test('limits proofs on a witness-list replacement using the previous list', async () => {
@@ -1917,6 +1991,84 @@ describe('Witness Implementation Tests', async () => {
     );
   });
 
+  test('walks an unpruned witness file backward and rejects an overfull version before witness verification', async () => {
+    const created = await createDID({
+      address: 'example.com',
+      signer: createTestSigner(authKey),
+      updateKeys: [authKey.publicKeyMultibase!],
+      didDocument: createTestDIDDocument(authKey),
+      witness: {
+        threshold: 1,
+        witnesses: [{ id: `did:key:${witness1.publicKeyMultibase}` }],
+      },
+      created: '2026-01-01T00:00:00Z',
+      verifier: testImplementation,
+    });
+
+    let log = created.log;
+    const previousProofs: WitnessProofFileEntry[] = [];
+    for (let index = 1; index < 5; index++) {
+      const previousVersionId = log.at(-1)!.versionId;
+      const witnessProof = await createWitnessProof(
+        createWitnessSigner(witness1),
+        previousVersionId,
+        witnessVerificationMethod(witness1)
+      );
+      previousProofs.push({ versionId: previousVersionId, proof: [witnessProof] });
+      const updated = await updateDID({
+        log,
+        signer: createTestSigner(authKey),
+        updateKeys: [authKey.publicKeyMultibase!],
+        didDocument: createTestDIDDocument(authKey),
+        updated: new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString(),
+        verifier: testImplementation,
+        witnessProofs: [{ versionId: previousVersionId, proof: [witnessProof] }],
+      });
+      log = updated.log;
+    }
+
+    const latestVersionId = log.at(-1)!.versionId;
+    const validProof = await createWitnessProof(
+      createWitnessSigner(witness1),
+      latestVersionId,
+      witnessVerificationMethod(witness1)
+    );
+    const cleanProofs = [{ versionId: latestVersionId, proof: [validProof] }];
+    const unprunedProofs = [...previousProofs, ...cleanProofs];
+
+    let verifierCalls = 0;
+    const countingVerifier = {
+      verify: async (signature: Uint8Array, message: Uint8Array, publicKey: Uint8Array) => {
+        verifierCalls++;
+        return testImplementation.verify(signature, message, publicKey);
+      },
+    };
+
+    const cleanResult = await verifyWitnessProofs({ log, witnessProofs: cleanProofs, verifier: countingVerifier });
+    const cleanVerifierCalls = verifierCalls;
+    verifierCalls = 0;
+    const unprunedResult = await verifyWitnessProofs({
+      log,
+      witnessProofs: unprunedProofs,
+      verifier: countingVerifier,
+    });
+
+    expect(cleanResult.verified).toBe(true);
+    expect(unprunedResult.requirements).toEqual(cleanResult.requirements);
+    expect(unprunedResult.verified).toBe(true);
+    expect(verifierCalls).toBe(cleanVerifierCalls);
+
+    verifierCalls = 0;
+    await expect(
+      verifyWitnessProofs({
+        log,
+        witnessProofs: [...cleanProofs, { versionId: latestVersionId, proof: [validProof] }],
+        verifier: countingVerifier,
+      })
+    ).rejects.toThrow(`Witness proof limit exceeded for version ${latestVersionId}: maximum 1`);
+    expect(verifierCalls).toBe(cleanVerifierCalls - 1);
+  });
+
   test('rejects excess proofs split across records before verifying witness signatures', async () => {
     const versionId = initialDID.log[0].versionId;
     const proof1 = await createWitnessProof(
@@ -2013,6 +2165,35 @@ describe('Witness Implementation Tests', async () => {
 
     expect(result.approvals).toBe(0);
     expect(result.rejectedProofs).toEqual([expect.objectContaining({ code: 'invalid-verification-method' })]);
+  });
+
+  test('rejects malformed witness signature encoding before canonicalization', async () => {
+    const versionId = initialDID.log[0].versionId;
+    const proof = await createWitnessProof(
+      createWitnessSigner(witness1),
+      versionId,
+      witnessVerificationMethod(witness1)
+    );
+    const canonicalize = vi.spyOn(canonicalization, 'canonicalizeStrict');
+    const verify = vi.spyOn(testImplementation, 'verify');
+
+    try {
+      const result = await countVerifiedWitnessApprovals(
+        [{ versionId, proof: [{ ...proof, proofValue: 'invalid' }] }],
+        { threshold: 1, witnesses: [{ id: `did:key:${witness1.publicKeyMultibase}` }] },
+        testImplementation
+      );
+
+      expect(result.approvals).toBe(0);
+      expect(result.rejectedProofs).toEqual([
+        expect.objectContaining({ code: 'invalid-signature', message: 'Invalid witness proof signature encoding' }),
+      ]);
+      expect(canonicalize).not.toHaveBeenCalled();
+      expect(verify).not.toHaveBeenCalled();
+    } finally {
+      canonicalize.mockRestore();
+      verify.mockRestore();
+    }
   });
 
   test('countVerifiedWitnessApprovals rejects a public key with an invalid length', async () => {
