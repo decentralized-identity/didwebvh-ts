@@ -662,6 +662,7 @@ const finalizeResolutionChecks = async ({
     }
     const witnessChecks = await evaluateRequiredWitnessChecks({
       requiredWitnessChecks,
+      signedVersionChecks: resolverContext.requiredWitnessChecks,
       witnessProofs: options.witnessProofs,
       did,
       logEntries,
@@ -678,6 +679,7 @@ const finalizeResolutionChecks = async ({
  * unsatisfied checks should throw or be returned as verification results.
  *
  * @param requiredWitnessChecks The witness requirements derived during log traversal.
+ * @param signedVersionChecks Witness requirements governing every validated signed version.
  * @param witnessProofs Caller-supplied proofs, or undefined to fetch the published proof file.
  * @param did The DID whose witness proof file should be fetched when needed.
  * @param logEntries The resolved log entries used to determine proof coverage.
@@ -687,6 +689,7 @@ const finalizeResolutionChecks = async ({
  */
 const evaluateRequiredWitnessChecks = async ({
   requiredWitnessChecks,
+  signedVersionChecks,
   witnessProofs,
   did,
   logEntries,
@@ -694,6 +697,7 @@ const evaluateRequiredWitnessChecks = async ({
   fetchFn,
 }: {
   requiredWitnessChecks: RequiredWitnessCheck[];
+  signedVersionChecks: RequiredWitnessCheck[];
   witnessProofs: WitnessProofFileEntry[] | undefined;
   did: string;
   logEntries: DIDLog;
@@ -706,6 +710,22 @@ const evaluateRequiredWitnessChecks = async ({
   }
 
   const publishedVersionNumbers = new Map(logEntries.map((entry, index) => [entry.versionId, index + 1]));
+  const signedChecksByVersion = new Map(signedVersionChecks.map((check) => [check.targetVersionId, check]));
+  const proofCountsByVersion = new Map<string, number>();
+
+  for (const proofSet of resolvedWitnessProofs) {
+    if (!publishedVersionNumbers.has(proofSet.versionId)) continue;
+    if (!Array.isArray(proofSet.proof)) {
+      throw new Error(`Invalid witness proof array for version ${proofSet.versionId}`);
+    }
+
+    const count = (proofCountsByVersion.get(proofSet.versionId) ?? 0) + proofSet.proof.length;
+    const maximum = signedChecksByVersion.get(proofSet.versionId)?.witness.witnesses?.length ?? 0;
+    if (count > maximum) {
+      throw new Error(`Witness proof limit exceeded for version ${proofSet.versionId}: maximum ${maximum}`);
+    }
+    proofCountsByVersion.set(proofSet.versionId, count);
+  }
 
   const computedChecks: WitnessCheckResult[] = [];
 

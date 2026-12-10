@@ -326,6 +326,15 @@ When `witnessProofs` is omitted (`undefined`), `resolveDID`, `resolveDIDFromLog`
 proof fetch. Pass `witnessProofs: []` explicitly to disable network fetching and fail fast when a witnessed log has no locally supplied proofs. Any non-empty
 explicit proof array is verified directly without fetching.
 
+When a log has witnessed entries, the combined number of supplied witness proofs
+for each published version must not exceed the number of witnesses governing
+that version. This limit also applies when proofs for the same version are split
+across multiple file entries. An overfull version causes resolution or witness
+verification to fail before verifying witness signatures. Proofs for
+unpublished versions are ignored. Witness-list replacements take effect after
+the entry that declares them, so the previous list governs and sets the limit
+for that entry.
+
 Each of these functions accepts a `fetch` option (`FetchLike`) used for that
 retrieval in place of the global `fetch`; `resolveDID` also uses it for the DID
 log. `getResolver({ fetch })` applies to resolution only, so pass the same

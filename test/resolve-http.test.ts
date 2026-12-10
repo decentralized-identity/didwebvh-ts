@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest';
+import { createDataIntegrityProofTemplate, signDataIntegrityProof } from '../src/cryptography.js';
 import type { DIDLog, FetchLike, ResolutionOptions } from '../src/interfaces.js';
 import { createDID, resolveDID, resolveDIDFromLog } from '../src/method.js';
 import { fetchLogFromIdentifier, fetchWitnessProofs } from '../src/utils.js';
@@ -102,6 +103,47 @@ describe('resolveDID over HTTPS', () => {
     expect(globalThis.fetch).not.toHaveBeenCalled();
     expect(result.didDocument?.id).toBe(did);
     expect(result.didResolutionMetadata.error).toBeUndefined();
+  });
+
+  test('rejects a fetched witness file exceeding the signed version proof limit', async () => {
+    const witnessed = await createDID({
+      address: 'example.com',
+      signer: createTestSigner(authKey),
+      updateKeys: [authKey.publicKeyMultibase!],
+      didDocument: createTestDIDDocument(authKey),
+      witness: { threshold: 1, witnesses: [{ id: `did:key:${authKey.publicKeyMultibase}` }] },
+      verifier,
+    });
+    const versionId = witnessed.log[0].versionId;
+    const verificationMethod = `did:key:${authKey.publicKeyMultibase}#${authKey.publicKeyMultibase}`;
+    const witnessSigner = createTestSigner(authKey);
+    const proofs = await Promise.all(
+      ['2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z', '2026-01-03T00:00:00Z'].map((created) =>
+        signDataIntegrityProof(
+          { versionId },
+          createDataIntegrityProofTemplate({ verificationMethod, created }),
+          witnessSigner
+        )
+      )
+    );
+    const witnessFile = JSON.stringify([{ versionId, proof: proofs }]);
+    const fetchMock = vi.fn(async (url: string) =>
+      url.endsWith('did.jsonl') ? createMockResponse(toJsonl(witnessed.log)) : createMockResponse(witnessFile)
+    ) as unknown as FetchLike;
+    const verify = vi.spyOn(verifier, 'verify');
+
+    try {
+      const result = await resolveDID(witnessed.did, { verifier, fetch: fetchMock });
+
+      expect(result.didDocument).toBeNull();
+      expect(result.didResolutionMetadata.error).toBe('invalidDid');
+      expect(result.didResolutionMetadata.message).toContain(
+        `Witness proof limit exceeded for version ${versionId}: maximum 1`
+      );
+      expect(verify).toHaveBeenCalledTimes(1);
+    } finally {
+      verify.mockRestore();
+    }
   });
 
   test.each(['versionId', 'versionNumber', 'versionTime'] as const)(

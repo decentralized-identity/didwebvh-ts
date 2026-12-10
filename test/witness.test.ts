@@ -452,6 +452,40 @@ describe('Witness Implementation Tests', async () => {
     await expectResolverRequirementsToMatch(updatedDID.log, [...witnessProofs, ...newWitnessProofs]);
   });
 
+  test('limits proofs on a witness-list replacement using the previous list', async () => {
+    const versionId = initialDID.log[0].versionId;
+    const proofFor = (witness: TestVerificationMethod, target: string) =>
+      createWitnessProof(createWitnessSigner(witness), target, witnessVerificationMethod(witness));
+    const updated = await updateDID({
+      log: initialDID.log,
+      signer: createTestSigner(authKey),
+      verifier: testImplementation,
+      witness: {
+        threshold: 1,
+        witnesses: [witness1, witness2, witness3].map((witness) => ({ id: `did:key:${witness.publicKeyMultibase}` })),
+      },
+      witnessProofs: [{ versionId, proof: [await proofFor(witness1, versionId), await proofFor(witness2, versionId)] }],
+    });
+    const replacementVersionId = updated.log[1].versionId;
+
+    await expect(
+      verifyWitnessProofs({
+        log: updated.log,
+        verifier: testImplementation,
+        witnessProofs: [
+          {
+            versionId: replacementVersionId,
+            proof: [
+              await proofFor(witness1, replacementVersionId),
+              await proofFor(witness2, replacementVersionId),
+              await proofFor(witness3, replacementVersionId),
+            ],
+          },
+        ],
+      })
+    ).rejects.toThrow(`Witness proof limit exceeded for version ${replacementVersionId}: maximum 2`);
+  });
+
   test('Disable witnessing by setting witness list to null', async () => {
     // Create proofs for initial version
     const versionId = initialDID.log[0].versionId;
@@ -1185,44 +1219,43 @@ describe('Witness Implementation Tests', async () => {
         witnessVerificationMethod(witness3)
       );
 
-      const result = await verifyWitnessProofs({
-        log: initialDID.log,
-        witnessProofs: [
-          {
-            versionId,
-            proof: [invalidSignatureProof, validWitness1Proof, validWitness1Proof, unknownWitnessProof],
-          },
-        ],
-        verifier: testImplementation,
-      });
+      for (const { proofs, proofIndex, verificationMethod, code } of [
+        {
+          proofs: [invalidSignatureProof, validWitness1Proof],
+          proofIndex: 0,
+          verificationMethod: witnessVerificationMethod(witness2),
+          code: 'invalid-signature',
+        },
+        {
+          proofs: [validWitness1Proof, validWitness1Proof],
+          proofIndex: 1,
+          verificationMethod: witnessVerificationMethod(witness1),
+          code: 'duplicate-witness',
+        },
+        {
+          proofs: [validWitness1Proof, unknownWitnessProof],
+          proofIndex: 1,
+          verificationMethod: witnessVerificationMethod(witness3),
+          code: 'unknown-witness',
+        },
+      ]) {
+        const result = await verifyWitnessProofs({
+          log: initialDID.log,
+          witnessProofs: [{ versionId, proof: proofs }],
+          verifier: testImplementation,
+        });
 
-      expect(result.verified).toBe(false);
-      expect(result.rejectedProofs).toEqual(
-        expect.arrayContaining([
+        expect(result.verified).toBe(false);
+        expect(result.rejectedProofs).toEqual([
           expect.objectContaining({
             requirementVersionId: versionId,
             proofVersionId: versionId,
-            proofIndex: 0,
-            verificationMethod: witnessVerificationMethod(witness2),
-            code: 'invalid-signature',
+            proofIndex,
+            verificationMethod,
+            code,
           }),
-          expect.objectContaining({
-            requirementVersionId: versionId,
-            proofVersionId: versionId,
-            proofIndex: 2,
-            verificationMethod: witnessVerificationMethod(witness1),
-            code: 'duplicate-witness',
-          }),
-          expect.objectContaining({
-            requirementVersionId: versionId,
-            proofVersionId: versionId,
-            proofIndex: 3,
-            verificationMethod: witnessVerificationMethod(witness3),
-            code: 'unknown-witness',
-          }),
-        ])
-      );
-      expect(result.rejectedProofs).toHaveLength(3);
+        ]);
+      }
     });
 
     test('Returns verified: false with a per-entry approval count when threshold is not met, without throwing', async () => {
@@ -1884,6 +1917,63 @@ describe('Witness Implementation Tests', async () => {
     );
   });
 
+  test('rejects excess proofs split across records before verifying witness signatures', async () => {
+    const versionId = initialDID.log[0].versionId;
+    const proof1 = await createWitnessProof(
+      createWitnessSigner(witness1),
+      versionId,
+      witnessVerificationMethod(witness1)
+    );
+    const proof2 = await createWitnessProof(
+      createWitnessSigner(witness2),
+      versionId,
+      witnessVerificationMethod(witness2)
+    );
+    const verify = vi.spyOn(testImplementation, 'verify');
+
+    try {
+      await expect(
+        verifyWitnessProofs({
+          log: initialDID.log,
+          verifier: testImplementation,
+          witnessProofs: [
+            { versionId, proof: [proof1, proof2] },
+            { versionId, proof: [proof1] },
+          ],
+        })
+      ).rejects.toThrow(`Witness proof limit exceeded for version ${versionId}: maximum 2`);
+      expect(verify).toHaveBeenCalledTimes(1);
+    } finally {
+      verify.mockRestore();
+    }
+  });
+
+  test('ignores overfull proof groups for unpublished versions', async () => {
+    const versionId = initialDID.log[0].versionId;
+    const proof1 = await createWitnessProof(
+      createWitnessSigner(witness1),
+      versionId,
+      witnessVerificationMethod(witness1)
+    );
+    const proof2 = await createWitnessProof(
+      createWitnessSigner(witness2),
+      versionId,
+      witnessVerificationMethod(witness2)
+    );
+    const result = await verifyWitnessProofs({
+      log: initialDID.log,
+      verifier: testImplementation,
+      witnessProofs: [
+        { versionId: '2-unpublished', proof: Array(20).fill(proof1) },
+        { versionId, proof: [proof1] },
+        { versionId, proof: [proof2] },
+      ],
+    });
+
+    expect(result.verified).toBe(true);
+    expect(result.requirements[0].approvals).toBe(2);
+  });
+
   test('countVerifiedWitnessApprovals rejects an invalid proof type', async () => {
     const versionId = initialDID.log[0].versionId;
     const proof = await createWitnessProof(
@@ -2165,7 +2255,7 @@ describe('Witness Implementation Tests', async () => {
     expect(resolved.didResolutionMetadata.message).toContain(`Witness threshold not met for version ${versionId}`);
   });
 
-  test('Resolve accepts later proof for earlier required entry', async () => {
+  test('Resolve rejects excess proofs for a later version', async () => {
     const witnessDid = `did:key:${witness1.publicKeyMultibase}`;
     const didWithWitness = await createDID({
       address: 'example.com',
@@ -2205,13 +2295,11 @@ describe('Witness Implementation Tests', async () => {
         {
           versionId: updatedDid.log[1].versionId,
           proof: [
-            // Published in version 2 while signing version 1 (later publication for earlier target).
             await createWitnessProof(
               createWitnessSigner(witness1),
               didWithWitness.log[0].versionId,
               witnessVerificationMethod(witness1)
             ),
-            // Also satisfy the version 2 target check.
             await createWitnessProof(
               createWitnessSigner(witness1),
               updatedDid.log[1].versionId,
@@ -2222,7 +2310,9 @@ describe('Witness Implementation Tests', async () => {
       ],
     });
 
-    expect(resolved.didDocument?.id).toBe(updatedDid.did);
+    expect(resolved.didDocument).toBeNull();
+    expect(resolved.didResolutionMetadata.error).toBe('invalidDid');
+    expect(resolved.didResolutionMetadata.message).toContain('Witness proof limit exceeded');
   });
 
   test('Resolve accepts a single pruned later proof as cumulative approval for prior entries', async () => {
