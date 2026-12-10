@@ -457,7 +457,8 @@ export const getWitnessRequirements = (log: DIDLog): WitnessRequirement[] => {
  *
  * @param options The DID log, witness proofs, and optional verifier.
  * @returns Per-entry witness requirements annotated with counted approvals and satisfaction.
- * @throws If the log or supplied proofs fail any non-witness-threshold verification.
+ * @throws If the log or supplied proofs fail any non-witness-threshold verification,
+ * including the per-version witness proof limit.
  */
 export const verifyWitnessProofs = async (options: VerifyWitnessProofsOptions): Promise<WitnessVerificationResult> => {
   const { witnessChecks: checkOutcomes } = await resolveLogWithWitnessResults(options.log, {

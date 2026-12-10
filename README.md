@@ -326,6 +326,15 @@ When `witnessProofs` is omitted (`undefined`), `resolveDID`, `resolveDIDFromLog`
 proof fetch. Pass `witnessProofs: []` explicitly to disable network fetching and fail fast when a witnessed log has no locally supplied proofs. Any non-empty
 explicit proof array is verified directly without fetching.
 
+When a log has witnessed entries, the combined number of supplied witness proofs
+for each published version must not exceed the number of witnesses governing
+that version. This limit also applies when proofs for the same version are split
+across multiple file entries. An overfull version causes resolution or witness
+verification to fail before verifying witness signatures. Proofs for
+unpublished versions are ignored. Witness-list replacements take effect after
+the entry that declares them, so the previous list governs and sets the limit
+for that entry.
+
 Each of these functions accepts a `fetch` option (`FetchLike`) used for that
 retrieval in place of the global `fetch`; `resolveDID` also uses it for the DID
 log. `getResolver({ fetch })` applies to resolution only, so pass the same
@@ -474,7 +483,7 @@ The CLI equivalent is `pnpm cli -- migrate --log ./did.jsonl --address bücher.e
   Derives the witness approvals required for each entry in a DID log that requires witnessing, by applying the did:webvh witness transition rules (genesis activation, inheritance, replacement, and removal). Synchronous, performs no network fetch, and requires no `Verifier`. Returns `[]` when the log has no active witness requirement.
 
 - `verifyWitnessProofs(options: VerifyWitnessProofsOptions): Promise<WitnessVerificationResult>`
-  Verifies every witness requirement in a DID log against the supplied `witnessProofs`, without any network fetch — proofs must be provided by the caller (e.g. proofs obtained for a proposed, not-yet-published log chain tip before it and its witness proofs are published). Returns `{ verified, requirements, rejectedProofs }`, reporting unmet thresholds as data (`verified: false`) rather than throwing. `rejectedProofs` contains structured, requirement-scoped diagnostics for proofs that were discarded, including a library-defined `code` such as `unknown-witness`, `duplicate-witness`, or `invalid-signature`, the proof entry/index, and the verification method. All other verification failures (hash chain, SCID, controller proof, etc.) still throw. These diagnostic codes are an API extension and are not additional did:webvh specification error codes.
+  Verifies every witness requirement in a DID log against the supplied `witnessProofs`, without any network fetch — proofs must be provided by the caller (e.g. proofs obtained for a proposed, not-yet-published log chain tip before it and its witness proofs are published). Returns `{ verified, requirements, rejectedProofs }`, reporting unmet thresholds as data (`verified: false`) rather than throwing. `rejectedProofs` contains structured diagnostics for discarded proofs, scoped to the requirement governing the signed version, including a library-defined `code` such as `unknown-witness`, `duplicate-witness`, or `invalid-signature`, the proof entry/index, and the verification method. An older proof from a witness with a verified later proof is reported as a duplicate without re-verifying it. Exceeding the per-version proof limit and other verification failures (hash chain, SCID, controller proof, etc.) throw. These diagnostic codes are an API extension and are not additional did:webvh specification error codes.
 
 ### Witness lifecycle sequence
 
